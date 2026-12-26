@@ -2,7 +2,7 @@
 
 A binary-level RISC-V (`RV32IMAC + XAndesPerf`) firmware modification and native Linux USB HID OTA flasher for the **ZUOYA GMK87** (`VID=0x320F`, `PID=0x5055`, Telink TLSR9 MCU), built on top of official `V0112` (`CS8175`, VIA Protocol V11).
 
-> **Safety Note:** The GMK87 uses a dual-bank (A/B) Telink OTA bootloader that verifies `16n + 4` alignment and Telink CRC-32 before switching banks, so a corrupted transfer will not brick the keyboard. Still, **flash at your own risk** and keep a copy of stock `V0112` (or `V0104`) handy for instant 21-second rollback.
+> **Safety Note:** The GMK87 uses a dual-bank (A/B) Telink OTA bootloader that verifies `16n + 4` alignment and Telink CRC-32 before switching banks, so a corrupted transfer will not brick the keyboard. Still, **flash at your own risk** and keep a copy of stock `V0112` (or `V0104`) handy for instant 21-second rollback. If you ever need hardware SWIRE recovery without a Telink EVK, see [telink-b91-nano-swire](https://github.com/Yarmaks-Chizelnikov/telink-b91-nano-swire).
 
 ---
 
@@ -14,14 +14,15 @@ A binary-level RISC-V (`RV32IMAC + XAndesPerf`) firmware modification and native
    - Dedicated **VIA Lighting dropdown** (`SOCD (Snap Tap)`) **and** a **Custom Keycode (`SOCD`, `0x7F0B`)** you can bind to any key (helper script binds it to `Fn + S` on Win & Mac layers).
    - *(Note: Valve kicks for SOCD on official CS2 servers — switch to White / `Off` before CS2!)*
 
-2. **Upgraded Gaming Debounce (`Fast Safe Eager 12ms`) + Logo Indicator**
+2. **Live Adjustable Gaming Debounce (`Eager 1..15 ms` in VIA) + Logo Indicator**
    - Stock `KS DELAY` (`Fn + H`) switches between **Defer (3-scan)** and **Eager (2ms cooldown)**, where 2ms caused chatter/double-clicks on standard mechanical switches.
-   - Upgraded Eager per-key cooldown from `2` → **`12` ticks (~12ms)**: keeps the **instant first-edge response (0ms added input lag)** while eliminating double-clicks.
-   - Exposed in VIA (`Key Scan Delay (Debounce)`) + clear ~1.5s color-coded logo blink on every toggle.
+   - Replaced the hardcoded Eager cooldown directly inside `ram_code` (`0x1dc0..0x1e0f`, zero Flash jumps) with a **live VIA slider (`Eager Debounce (ms)`, `1..15 ms`, default `6 ms`)** stored in flash: keeps the **instant first-edge response (0ms added input lag)** while letting you dial in the exact chatter-free minimum for your switches without reflashing.
+   - Exposed in VIA (`Key Scan Delay (Debounce)` + `Eager Debounce (ms)`) + clear ~1.5s color-coded logo blink on every toggle.
 
-3. **3-Layer RGB Lighting Engine (All Persistent in Flash, Controlled via VIA V3)**
+3. **3-Layer RGB Lighting Engine (All Persistent in Flash, Controlled via VIA V3 & `Fn` Hotkeys)**
    - **Fixed Stock VIA Color (`id=4`):** Replaced Zuoya's broken 26-entry palette lookup with a true 64-step 360° HSV wheel + smooth linear saturation, and cleared multicolor/washout flags so `Color` works on `RAIN_MODE`, `LASER_MODE`, `STONE_MODE`, etc.
    - **Layer 2 — Background Layer:** `Background Brightness` (gamma-2.2 `0..9`), `Background Color`, `Background Mode` (`Off` / `Static` / silky 256-level quadratic `Breathing` / 1024-step interpolated `Rainbow`), and `Background Speed` (`0..4`). Blended non-destructively via true alpha-over so main effect trails stay crisp.
+   - **Physical `Fn + [` / `Fn + ]` → Background Brightness (`0..9`):** Rewired stock `RGB_SAD` / `RGB_SAI` (which previously OR'd `+0x2f` into all channels causing cyan/white washout) to smoothly adjust your VIA `Background Brightness` (`0..9`) and keep `+0x2f` cleared.
    - **Layer 3 — Reactive Overlay on Top of ANY Main Effect:** `Off` / `Laser` / `Stone (Ripple)` / `Key Hit Glow` (up to 6 simultaneous waves with soft 3-cell trailing fade), with independent `Overlay Speed` (`0..4`) and `Overlay Color`.
    - **Logo / Secondary LEDs (`id=8`):** `Stock`, `Mirror Main Matrix & Keypress Reactions` (proportional matrix energy crossfaded into background), or `Follow Background Color & Brightness`.
 
@@ -37,7 +38,7 @@ A binary-level RISC-V (`RV32IMAC + XAndesPerf`) firmware modification and native
 
 | Hotkey / Control | Logo Blink Color | Active Mode |
 |---|---|---|
-| `Fn + H` (`KS DELAY`) | **Green** | `Fast Safe (Eager 12ms)` — instant press, anti-chatter |
+| `Fn + H` (`KS DELAY`) | **Green** | `Fast (Eager 1..15ms)` — instant press, live VIA debounce |
 | `Fn + H` (`KS DELAY`) | **Red** | `Safe (Defer 3-scan)` — maximum chatter protection |
 | `Fn + S` (`SOCD`) | **Cyan** | `SOCD A + D` (Last Input Priority) |
 | `Fn + S` (`SOCD`) | **Magenta** | `SOCD A + D & W + S` (Last Input Priority) |

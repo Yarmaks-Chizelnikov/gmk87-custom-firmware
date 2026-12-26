@@ -284,9 +284,22 @@
 									0
 								],
 								[
-									"Fast Safe (Eager 12ms)",
+									"Fast (Eager)",
 									1
 								]
+							]
+						},
+						{
+							"label": "Eager Debounce (ms)",
+							"type": "range",
+							"options": [
+								1,
+								15
+							],
+							"content": [
+								"id_gmk87_eager_debounce",
+								3,
+								15
 							]
 						},
 						{

@@ -68,6 +68,8 @@ assert fw[0x15ce8:0x15cec] == bytes.fromhex('03 48 0f 00')
 assert fw[0x0b8fc:0x0b900] == bytes.fromhex('83 c5 1c 00')  # lbu a1, 0x1(s9)
 assert fw[0x01da4:0x01da6] == bytes.fromhex('09 4d')  # c.li s10, 2 (Eager debounce cooldown)
 assert fw[0x1d466:0x1d46a] == bytes.fromhex('8b 07 80 56')  # nds.lbgp a5, 0x568
+assert fw[0x1d542:0x1d546] == bytes.fromhex('8b 97 1f d2')  # nds.addigp a5, -0x2e0 (Fn+] RGB_SAI)
+assert fw[0x1d6e4:0x1d6e8] == bytes.fromhex('8b 97 1f d2')  # nds.addigp a5, -0x2e0 (Fn+[ RGB_SAD)
 assert struct.unpack_from('<I', fw, 0x20e98)[0] == 0x2001e80c  # customKeycode[11] (0x7e4b) slot
 
 # Extract exact 85-key (row, col) positions from stock 6x24 grid at 0x1f834
@@ -99,7 +101,8 @@ cave1 = b''.join(struct.pack('<I', w) for w in insns) + table + b'\x00'
 assert len(cave1) == 0xb0
 
 # Flash-saved config struct at 0x80520..0x8055F (64 bytes, saved to flash 0x83000 when 0x80d69 |= 0x80):
-#   +0x32: bg_speed (0..4, default 2)
+#   +0x32: packed byte: low nibble (bits 0..3) = bg_speed (0..4, default 2),
+#          high nibble (bits 4..7) = eager_debounce (1..15 ms, default 6 if 0 or raw==0xff)
 #   +0x33: packed byte: low nibble (bits 0..3) = overlay_mode (0..3), high nibble (bits 4..6) = overlay_speed (0..4)
 #          (if raw byte == 0xff -> default mode=0, speed=2)
 #   +0x34: bg_brightness (0..9)
@@ -145,6 +148,8 @@ cave_set:
     beq a3, t0, .Lset13
     li t0, 14
     beq a3, t0, .Lset14
+    li t0, 15
+    beq a3, t0, .Lset15
     j T_TAIL
 .Lset4:
     lbu t0, 3(s1)       # hue 0..255
@@ -248,12 +253,19 @@ cave_set:
     sb t0, 0x3b(a5)
     j .Lset_dirty
 .Lset9:
-    # Background Speed (0..4) -> +0x32
+    # Background Speed (0..4) -> low nibble of +0x32, preserve high nibble (eager_debounce)
     lbu t0, 3(s1)
     li t1, 4
-    bgeu t1, t0, .Lset9_st
+    bgeu t1, t0, .Lset9_ok
     li t0, 4
-.Lset9_st:
+.Lset9_ok:
+    lbu t2, 0x32(a5)
+    li t1, 0xff
+    bne t2, t1, .Lset9_keep
+    li t2, 0x60         # default eager_debounce=6ms in high nibble
+.Lset9_keep:
+    andi t2, t2, 0xf0
+    or t0, t0, t2
     sb t0, 0x32(a5)
     j .Lset_dirty
 .Lset10:
@@ -330,6 +342,26 @@ cave_set:
     sb zero, 0x28(t1)
     sb zero, 0x29(t1)
     j .Lset_dirty
+.Lset15:
+    # Eager Debounce (1..15 ms) -> high nibble of +0x32, preserve low nibble (bg_speed)
+    lbu t0, 3(s1)
+    bnez t0, .Lset15_nz
+    li t0, 1
+.Lset15_nz:
+    li t1, 15
+    bgeu t1, t0, .Lset15_ok
+    li t0, 15
+.Lset15_ok:
+    lbu t2, 0x32(a5)
+    li t1, 0xff
+    bne t2, t1, .Lset15_keep
+    li t2, 2            # default bg_speed=2 in low nibble
+.Lset15_keep:
+    andi t2, t2, 0x0f
+    slli t0, t0, 4
+    or t0, t0, t2
+    sb t0, 0x32(a5)
+    j .Lset_dirty
 .Lset_dirty:
     li t0, 0x80d69
     lbu t1, 0(t0)
@@ -361,6 +393,8 @@ cave_get:
     beq a4, t0, .Lget13
     li t0, 14
     beq a4, t0, .Lget14
+    li t0, 15
+    beq a4, t0, .Lget15
     j T_TAIL
 .Lget4:
     lbu t0, 0x9(a5)
@@ -412,8 +446,12 @@ cave_get:
     j T_TAIL
 .Lget9:
     lbu t0, 0x32(a5)
+    li t1, 0xff
+    beq t0, t1, .Lget9_def
+    andi t0, t0, 0x0f
     li t1, 4
     bgeu t1, t0, .Lget9_st
+.Lget9_def:
     li t0, 2
 .Lget9_st:
     sb t0, 3(s1)
@@ -479,6 +517,50 @@ cave_get:
     sb t0, 3(s1)
     sb zero, 4(s1)
     j T_TAIL
+.Lget15:
+    lbu t0, 0x32(a5)
+    li t1, 0xff
+    beq t0, t1, .Lget15_def
+    srli t0, t0, 4
+    bnez t0, .Lget15_st
+.Lget15_def:
+    li t0, 6
+.Lget15_st:
+    sb t0, 3(s1)
+    sb zero, 4(s1)
+    j T_TAIL
+
+# Physical Fn + ] (0x7825 RGB_SAI) / Fn + [ (0x7826 RGB_SAD):
+# Replace stock +0x2f cyan/white washout with VIA Background Brightness (+0x34, 0..9)!
+.global cave_bg_up
+cave_bg_up:
+    li a5, 0x80520
+    sb zero, 0x2f(a5)
+    lbu a4, 0x34(a5)
+    li a3, 9
+    bgeu a4, a3, .Lbgu_max
+    addi a4, a4, 1
+    j .Lbgu_st
+.Lbgu_max:
+    li a4, 9
+.Lbgu_st:
+    sb a4, 0x34(a5)
+    j T_RGB_DIRTY
+
+.global cave_bg_dn
+cave_bg_dn:
+    li a5, 0x80520
+    sb zero, 0x2f(a5)
+    lbu a4, 0x34(a5)
+    li a3, 9
+    bgeu a3, a4, .Lbgd_ok
+    li a4, 9
+.Lbgd_ok:
+    beqz a4, .Lbgd_st
+    addi a4, a4, -1
+.Lbgd_st:
+    sb a4, 0x34(a5)
+    j T_RGB_DIRTY
 
 # Custom keycode[11] (0x7e4b = SOCD TOGGLE) handler (replaces table entry at 0x20020e98)
 # Cycles socd_mode: 0 (Off) -> 1 (A+D) -> 2 (A+D+W+S) -> 0 (Off)
@@ -795,10 +877,14 @@ cave_led:
     addi a5, a5, -1
     sh a5, 0x26(s9)
 .Lks_done:
-    # Advance bg_phase (u16 at 0x9281a) by smooth speed_step[bg_speed]
+    # Advance bg_phase (u16 at 0x9281a) by smooth speed_step[bg_speed] (low nibble of +0x32)
     lbu a5, 0x32(a4)
+    li a2, 0xff
+    beq a5, a2, .Lspd_def
+    andi a5, a5, 0x0f
     li a2, 4
     bgeu a2, a5, .Lspd_ok
+.Lspd_def:
     li a5, 2
 .Lspd_ok:
     la a2, .Lbg_step_tbl
@@ -1299,6 +1385,7 @@ open(f'{work}/cave2.ld', 'w').write(
     'PROVIDE(T_KEY_RET = 0x2000b900);\n'
     'PROVIDE(T_HID_BODY = 0x2001d46a);\n'
     'PROVIDE(T_CUSTOM_RET = 0x2001eaa4);\n'
+    'PROVIDE(T_RGB_DIRTY = 0x2001d558);\n'
 )
 subprocess.check_call(['llvm-mc', '-triple=riscv32', '-mattr=+m,+a,+c', '-filetype=obj', '-o', f'{work}/cave2.o', f'{work}/cave2.S'])
 subprocess.check_call(['ld.lld', '-T', f'{work}/cave2.ld', '-o', f'{work}/cave2.elf', f'{work}/cave2.o'])
@@ -1310,7 +1397,7 @@ for l in symout.splitlines():
     m = re.match(r'^([0-9a-f]{8,16})\s+\S+\s+\S+\s+\S+\s+([A-Za-z_][\w.]*)$', l.strip())
     if m:
         syms[m.group(2)] = int(m.group(1), 16)
-print('Cave2 symbols:', {k: hex(v) for k, v in syms.items() if k in ('cave_set', 'cave_get', 'cave_key', 'cave_led', 'cave_socd', 'cave_socd_btn')})
+print('Cave2 symbols:', {k: hex(v) for k, v in syms.items() if k in ('cave_set', 'cave_get', 'cave_key', 'cave_led', 'cave_socd', 'cave_socd_btn', 'cave_bg_up', 'cave_bg_dn')})
 assert syms['cave_set'] == 0x200220c0
 
 CAVE2_OFF = 0x220c0
@@ -1326,10 +1413,51 @@ struct.pack_into('<I', fw, 0x1ba2e, enc_j(VMA_BASE + 0x1ba2e, syms['cave_get']))
 struct.pack_into('<I', fw, 0x0b8fc, enc_j(VMA_BASE + 0x0b8fc, syms['cave_key']))
 struct.pack_into('<I', fw, 0x15ce8, enc_j(VMA_BASE + 0x15ce8, syms['cave_led']))
 struct.pack_into('<I', fw, 0x1d466, enc_j(VMA_BASE + 0x1d466, syms['cave_socd']))
+struct.pack_into('<I', fw, 0x1d542, enc_j(VMA_BASE + 0x1d542, syms['cave_bg_up']))
+struct.pack_into('<I', fw, 0x1d6e4, enc_j(VMA_BASE + 0x1d6e4, syms['cave_bg_dn']))
 struct.pack_into('<I', fw, 0x20e98, syms['cave_socd_btn'])  # customKeycode[11] = 0x7e4b (SOCD TOGGLE)
-# Upgrade Eager (Fast) debounce per-key cooldown from 2 ticks (~2ms) to 12 ticks (~12ms):
-# Zero added input lag on first press, eliminates mechanical switch chatter!
-struct.pack_into('<H', fw, 0x01da4, 0x4d31)  # c.li s10, 12
+# Live Eager Debounce (1..15 ms) directly inside ram_code (0x001dc0..0x001e10, ZERO Flash jumps!).
+# Compresses 5 redundant (lb + zext.b) GPIO MMIO pairs -> lbu (saving 20 bytes inside 0x1dc0..0x1e0f,
+# with ZERO jump-table or loop-branch targets inside 0x1dc0..0x1e0f) and loads s10 from high nibble of cfg[0x32]
+# (s5 = gp - 0x2e0 = 0x80520), falling back to 6 ms if uninitialized (0x00 or 0xFF).
+RAM_DEB_ASM = r'''
+.option rvc
+.text
+    lbu    a4, 0x30b(s0)
+    ori    a4, a4, 0x7
+    sb     a4, 0x30b(s0)
+    lb     a4, 0x323(s0)
+    ori    a4, a4, -0x10
+    sb     a4, 0x323(s0)
+    lbu    a4, 0x30b(s0)
+    ori    a4, a4, 0x20
+    sb     a4, 0x30b(s0)
+    lbu    a4, 0x30b(s0)
+    ori    a4, a4, 0x10
+    sb     a4, 0x30b(s0)
+    lbu    a4, 0x30b(s0)
+    ori    a4, a4, 0x8
+    sb     a4, 0x30b(s0)
+    lbu    a4, 0x32(s5)
+    addi   s10, a4, -0xff
+    srli   a4, a4, 4
+    beqz   s10, .Ldeb_def
+    mv     s10, a4
+    bnez   a4, .Ldeb_done
+.Ldeb_def:
+    li     s10, 6
+.Ldeb_done:
+'''
+open(f'{work}/ram_deb.S', 'w').write(RAM_DEB_ASM)
+subprocess.check_call(['llvm-mc', '-triple=riscv32', '-mattr=+m,+a,+c', '-filetype=obj', '-o', f'{work}/ram_deb.o', f'{work}/ram_deb.S'])
+subprocess.check_call(['ld.lld', '--image-base', '0x0', '-Ttext', '0x1dc0', '-o', f'{work}/ram_deb.elf', f'{work}/ram_deb.o'])
+subprocess.check_call(['llvm-objcopy', '-O', 'binary', '--only-section=.text', f'{work}/ram_deb.elf', f'{work}/ram_deb.bin'])
+ram_deb = open(f'{work}/ram_deb.bin', 'rb').read()
+assert len(ram_deb) == 0x50, f'Expected 0x50 bytes for ram_deb, got 0x{len(ram_deb):x}'
+# Verify original stock bytes at 0x1dc0..0x1e10 before patching
+assert fw[0x1dc0:0x1dc4] == bytes.fromhex('03 07 b4 30') and fw[0x1e0c:0x1e10] == bytes.fromhex('a3 05 e4 30')
+struct.pack_into('<H', fw, 0x01da4, 0x4d19)  # default c.li s10, 6 (overwritten live at 0x1dfc)
+fw[0x1dc0:0x1e10] = ram_deb
 
 # Telink OTA requires body padded to 16-byte multiple -> total size = 16*n + 4
 while len(fw) % 16 != 0:
@@ -1363,8 +1491,9 @@ lighting['content'].extend([
     {"label": "Overlay Speed", "type": "range", "options": [0, 4], "content": ["id_gmk87_overlay_speed", 3, 12]},
     {"label": "Overlay Color", "type": "color", "content": ["id_gmk87_overlay_color", 3, 11]},
     {"label": "Key Scan Delay (Debounce)", "type": "dropdown", "content": ["id_gmk87_ks_delay", 3, 13], "options": [
-        ["Safe (Defer 3-scan)", 0], ["Fast Safe (Eager 12ms)", 1]
+        ["Safe (Defer 3-scan)", 0], ["Fast (Eager)", 1]
     ]},
+    {"label": "Eager Debounce (ms)", "type": "range", "options": [1, 15], "content": ["id_gmk87_eager_debounce", 3, 15]},
     {"label": "SOCD (Snap Tap)", "type": "dropdown", "content": ["id_gmk87_socd_mode", 3, 14], "options": [
         ["Off", 0], ["A + D (Last Input)", 1], ["A + D & W + S (Last Input)", 2]
     ]},
