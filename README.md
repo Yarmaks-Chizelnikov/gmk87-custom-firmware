@@ -29,7 +29,11 @@ A binary-level RISC-V (`RV32IMAC + XAndesPerf`) firmware modification and native
 4. **Full US-ASCII Macro Support**
    - Replaced Zuoya's incomplete ASCII-to-HID table (which dropped `/`, `.`, `-`, `_`, etc.) with a complete 95-character printable US-ASCII (`0x20..0x7E`) + `\n` + `\t` table with proper Shift handling.
 
-5. **Native Linux USB HID OTA Flasher (`gmk87_ota_flash.py`)**
+5. **True Hardware LCD Power-Off (`Fn + X` / `OLEDPOWER`)**
+   - Stock `Fn + X` only painted a black 240×135 fill while leaving the ST7789 panel and backlight LED (`PE1`) powered on.
+   - Replaced custom keycode `[9]` (`0x20020e90`) to call `lcd_sleep()` (`0x2001d0fc`: ST7789 `SLPIN 0x10` + `PE1 = LOW`) on OFF and `lcd_wake()` (`0x2001d0d0`: ST7789 `SLPOUT 0x11` + clean redraw before raising `PE1`) on ON, plus guarded the sole backlight-on site (`0x2001b318`) so idle sleep/wake will not turn the backlight back on while toggled off.
+
+6. **Native Linux USB HID OTA Flasher (`gmk87_ota_flash.py`)**
    - Pure Python, zero Wine required. Flashes over `/dev/hidraw*` (Usage Page `0xFFEF`, Report ID `0x05`) in ~21.5 seconds with live CRC verification and dry-run mode.
 
 ---
@@ -94,6 +98,8 @@ python3 scripts/bind_fn_s_socd.py
   - `0x2000b8fc` — Per-keypress LED trigger (`cave_key`)
   - `0x20014360` — Full US-ASCII macro converter (`cave1`)
   - `0x20015ce8` — WS2812 SPI output 3-layer compositor & logo indicator (`cave_led`)
+  - `0x2001b318` — LCD backlight `PE1 = HIGH` guard (`cave_bl_guard`)
   - `0x2001b75e` / `0x2001ba2e` — VIA V3 `ch=3` `id=4..14` SET/GET handlers (`cave_set` / `cave_get`)
   - `0x2001d466` — USB HID 6KRO/NKRO report builder (`cave_socd`)
+  - `0x20020e90` — Custom keycode `[9]` (`OLEDPOWER` / `Fn + X`) jump table entry (`cave_oled_pwr`)
   - `0x20020e98` — Custom keycode `[11]` (`0x7F0B`) jump table entry (`cave_socd_btn`)

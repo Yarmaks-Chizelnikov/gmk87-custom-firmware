@@ -70,7 +70,9 @@ assert fw[0x01da4:0x01da6] == bytes.fromhex('09 4d')  # c.li s10, 2 (Eager debou
 assert fw[0x1d466:0x1d46a] == bytes.fromhex('8b 07 80 56')  # nds.lbgp a5, 0x568
 assert fw[0x1d542:0x1d546] == bytes.fromhex('8b 97 1f d2')  # nds.addigp a5, -0x2e0 (Fn+] RGB_SAI)
 assert fw[0x1d6e4:0x1d6e8] == bytes.fromhex('8b 97 1f d2')  # nds.addigp a5, -0x2e0 (Fn+[ RGB_SAD)
+assert struct.unpack_from('<I', fw, 0x20e90)[0] == 0x2001e904  # customKeycode[9] (OLEDPOWER / Fn+X) slot
 assert struct.unpack_from('<I', fw, 0x20e98)[0] == 0x2001e80c  # customKeycode[11] (0x7e4b) slot
+assert fw[0x1b318:0x1b31c] == bytes.fromhex('37 07 14 80')  # lui a4, 0x80140 (PE1 LCD backlight ON)
 
 # Extract exact 85-key (row, col) positions from stock 6x24 grid at 0x1f834
 grid = fw[0x1f834:0x1f834 + 0x90]
@@ -597,6 +599,52 @@ cave_socd_btn:
     sb t1, 0(t0)
 .Lsb_done:
     j T_CUSTOM_RET
+
+# True hardware LCD power-off on Fn+X (customKeycode[9] OLEDPOWER, slot 0x20020e90):
+# Stock 0x2001e904 only toggled bit 12 (0x1000) of 0x80e10 (drawing a black fill while PE1 backlight stayed ON).
+# Here: OFF -> sets bits 12|13 (0x3000), clears dirty bit 4, calls lcd_sleep (0x2001d0fc: ST7789 SLPIN 0x10 + PE1=LOW).
+#       ON  -> clears bits 12|13 (0x3000), calls lcd_wake (0x2001d0d0: ST7789 SLPOUT 0x11 + arm PE1), jumps to redraw 0x2001e9f8.
+.global cave_oled_pwr
+cave_oled_pwr:
+    li t0, 0x80e24          # gp+0x624 = key_down
+    lbu t0, 0(t0)
+    beqz t0, .Loled_ret
+    li a5, 0x80e10          # gp+0x610 = LCD state word
+    lw a4, 0(a5)
+    li a3, 0x1000           # bit 12 = OLEDPOWER OFF flag
+    and t0, a4, a3
+    bnez t0, .Loled_on
+    # Currently ON -> turn completely OFF (SLPIN + PE1=LOW)
+    li a3, 0x3000           # bit 12 (OFF) | bit 13 (black-fill done -> skip SPI LCD loop)
+    or a4, a4, a3
+    andi a4, a4, -0x11      # clear pending blit bit 4
+    sw a4, 0(a5)
+    call T_LCD_SLEEP        # 0x2001d0fc: wait DMA, ST7789 SLPIN (0x10), PE1=LOW
+.Loled_ret:
+    j T_CUSTOM_RET          # 0x2001eaa4
+.Loled_on:
+    # Currently OFF -> wake ST7789 (SLPOUT) + redraw + arm PE1=HIGH
+    li a3, ~0x3000
+    and a4, a4, a3
+    sw a4, 0(a5)
+    call T_LCD_WAKE         # 0x2001d0d0: wait DMA, ST7789 SLPOUT (0x11), arm PE1 timer
+    j T_OLED_REDRAW         # 0x2001e9f8: redraw UI + return via 0x2001eaa4
+
+# Guard at 0x2001b318 (the ONLY PE1=HIGH backlight-on site in V0112):
+# Prevents idle sleep/wake from turning PE1 backlight back ON while user has screen OFF (0x80e11 & 0x10).
+.global cave_bl_guard
+cave_bl_guard:
+    sb zero, 0(s0)          # clear pending-backlight-on flag (displaced from 0x2001b31c)
+    li a4, 0x80e10
+    lbu a5, 1(a4)           # byte 0x80e11, bit 4 (0x10) = OLEDPOWER OFF
+    andi a5, a5, 0x10
+    bnez a5, .Lbl_skip
+    lui a4, 0x80140
+    lbu a5, 0x323(a4)       # PE_OUT
+    ori a5, a5, 0x2         # PE1 = HIGH (backlight ON)
+    sb a5, 0x323(a4)
+.Lbl_skip:
+    j T_BL_RET              # 0x2001b1b8
 
 # Hardware SOCD (Snap Tap / Last Input Priority) hook at 0x2001d466
 # Replaces: nds.lbgp a5, 0x568; continues at T_HID_BODY = 0x2001d46a
@@ -1386,6 +1434,10 @@ open(f'{work}/cave2.ld', 'w').write(
     'PROVIDE(T_HID_BODY = 0x2001d46a);\n'
     'PROVIDE(T_CUSTOM_RET = 0x2001eaa4);\n'
     'PROVIDE(T_RGB_DIRTY = 0x2001d558);\n'
+    'PROVIDE(T_LCD_WAKE = 0x2001d0d0);\n'
+    'PROVIDE(T_LCD_SLEEP = 0x2001d0fc);\n'
+    'PROVIDE(T_OLED_REDRAW = 0x2001e9f8);\n'
+    'PROVIDE(T_BL_RET = 0x2001b1b8);\n'
 )
 subprocess.check_call(['llvm-mc', '-triple=riscv32', '-mattr=+m,+a,+c', '-filetype=obj', '-o', f'{work}/cave2.o', f'{work}/cave2.S'])
 subprocess.check_call(['ld.lld', '-T', f'{work}/cave2.ld', '-o', f'{work}/cave2.elf', f'{work}/cave2.o'])
@@ -1397,7 +1449,7 @@ for l in symout.splitlines():
     m = re.match(r'^([0-9a-f]{8,16})\s+\S+\s+\S+\s+\S+\s+([A-Za-z_][\w.]*)$', l.strip())
     if m:
         syms[m.group(2)] = int(m.group(1), 16)
-print('Cave2 symbols:', {k: hex(v) for k, v in syms.items() if k in ('cave_set', 'cave_get', 'cave_key', 'cave_led', 'cave_socd', 'cave_socd_btn', 'cave_bg_up', 'cave_bg_dn')})
+print('Cave2 symbols:', {k: hex(v) for k, v in syms.items() if k in ('cave_set', 'cave_get', 'cave_key', 'cave_led', 'cave_socd', 'cave_socd_btn', 'cave_bg_up', 'cave_bg_dn', 'cave_oled_pwr', 'cave_bl_guard')})
 assert syms['cave_set'] == 0x200220c0
 
 CAVE2_OFF = 0x220c0
@@ -1415,7 +1467,9 @@ struct.pack_into('<I', fw, 0x15ce8, enc_j(VMA_BASE + 0x15ce8, syms['cave_led']))
 struct.pack_into('<I', fw, 0x1d466, enc_j(VMA_BASE + 0x1d466, syms['cave_socd']))
 struct.pack_into('<I', fw, 0x1d542, enc_j(VMA_BASE + 0x1d542, syms['cave_bg_up']))
 struct.pack_into('<I', fw, 0x1d6e4, enc_j(VMA_BASE + 0x1d6e4, syms['cave_bg_dn']))
+struct.pack_into('<I', fw, 0x20e90, syms['cave_oled_pwr'])  # customKeycode[9] = OLEDPOWER (Fn+X true LCD sleep + PE1 OFF)
 struct.pack_into('<I', fw, 0x20e98, syms['cave_socd_btn'])  # customKeycode[11] = 0x7e4b (SOCD TOGGLE)
+struct.pack_into('<I', fw, 0x1b318, enc_j(VMA_BASE + 0x1b318, syms['cave_bl_guard']))  # guard PE1 backlight ON
 # Live Eager Debounce (1..15 ms) directly inside ram_code (0x001dc0..0x001e10, ZERO Flash jumps!).
 # Compresses 5 redundant (lb + zext.b) GPIO MMIO pairs -> lbu (saving 20 bytes inside 0x1dc0..0x1e0f,
 # with ZERO jump-table or loop-branch targets inside 0x1dc0..0x1e0f) and loads s10 from high nibble of cfg[0x32]
